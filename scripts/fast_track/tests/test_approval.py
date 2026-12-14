@@ -35,10 +35,10 @@ PR = {
 
 
 class FakeAPI:
-    def __init__(self, repository=REPO, default_branch="master"):
+    def __init__(self, repository=REPO, base_ref="master"):
         self.path = f"/repos/{repository}/pulls/42"
         self.pr = copy.deepcopy(PR)
-        self.pr["base"] = {"ref": default_branch, "repo": {"full_name": repository}}
+        self.pr["base"] = {"ref": base_ref, "repo": {"full_name": repository}}
         self.permission = "write"
         self.issue = {"key": "MOD-123", "fields": {"labels": [LABEL]}}
         self.reviews = []
@@ -88,7 +88,7 @@ class ApprovalTests(unittest.TestCase):
         self.jira = FakeAPI()
 
     def decision(self, requester="alice"):
-        return validate(self.github, self.jira, REPO, 42, requester, "master")
+        return validate(self.github, self.jira, REPO, 42, requester)
 
     def writes(self):
         return [(path, method, body) for path, method, body in self.github.calls
@@ -96,7 +96,7 @@ class ApprovalTests(unittest.TestCase):
 
     def run_approval(self, decision=None):
         return approve(self.github, self.jira, decision or self.decision(), BOT,
-                       "https://github.com/RediSearch/RediSearch/actions/runs/1", "master")
+                       "https://github.com/RediSearch/RediSearch/actions/runs/1")
 
     def test_eligible(self):
         decision = self.decision()
@@ -104,37 +104,26 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual((decision.ticket, decision.head_sha), ("MOD-123", SHA))
         self.assertEqual(self.writes(), [])
 
-    def test_enterprise_approves_main_and_rejects_other_targets(self):
-        repository = "redislabsdev/RediSearchEnterprise"
-        github = FakeAPI(repository, "main")
-        decision = validate(github, self.jira, repository, 42, "alice", "main")
-        self.assertTrue(decision.eligible)
-        approve(github, self.jira, decision, BOT, "https://github.com/run/1", "main")
-        writes = [(path, body) for path, method, body in github.calls if method == "POST"]
-        self.assertEqual(writes[0][0], github.path + "/reviews")
-        self.assertEqual(writes[0][1]["commit_id"], SHA)
-        for branch in ("master", "8.8"):
-            with self.subTest(branch=branch):
-                github.pr["base"]["ref"] = branch
-                self.assertFalse(validate(github, self.jira, repository, 42, "alice", "main").eligible)
-
-    def test_changed_default_branch_prevents_approval(self):
-        decision = self.decision()
-        with self.assertRaises(Rejected):
-            approve(self.github, self.jira, decision, BOT, "https://github.com/run/1", "main")
-        self.assertEqual(self.writes(), [])
-
-    def test_missing_default_branch_fails_closed(self):
-        for branch in (None, ""):
-            with self.subTest(branch=branch):
-                self.assertFalse(validate(self.github, self.jira, REPO, 42, "alice", branch).eligible)
-        self.assertEqual(self.github.calls, [])
+    def test_approves_same_repository_targets(self):
+        enterprise = "redislabsdev/RediSearchEnterprise"
+        for repository, branch in [(REPO, "stack/parent"), (REPO, "8.8"),
+                                   (enterprise, "main"), (enterprise, "feature")]:
+            with self.subTest(repository=repository, branch=branch):
+                github = FakeAPI(repository, branch)
+                decision = validate(github, self.jira, repository, 42, "alice")
+                self.assertTrue(decision.eligible, decision.reason)
+                self.assertEqual(decision.base_ref, branch)
+                approve(github, self.jira, decision, BOT, "https://github.com/run/1")
+                writes = [(path, body) for path, method, body in github.calls if method == "POST"]
+                self.assertEqual(writes[0][0], github.path + "/reviews")
+                self.assertEqual(writes[0][1]["commit_id"], SHA)
 
     def test_ineligible_prs(self):
         cases = [
             ("closed", lambda p: p.update(state="closed")),
             ("draft", lambda p: p.update(draft=True)),
-            ("release", lambda p: p["base"].update(ref="8.8")),
+            ("empty_target", lambda p: p["base"].update(ref="")),
+            ("invalid_target", lambda p: p["base"].update(ref=None)),
             ("other_repo", lambda p: p["base"]["repo"].update(full_name="other/repo")),
             ("no_ticket", lambda p: p.update(title="Fix query")),
             ("wrong_prefix", lambda p: p.update(title="Fix MOD-123")),
@@ -397,7 +386,7 @@ class ApprovalTests(unittest.TestCase):
             with self.subTest(number=number), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 env = {"GH_TOKEN": "test", "JIRA_EMAIL": "test", "JIRA_API_TOKEN": "test",
-                       "GITHUB_REPOSITORY": REPO, "DEFAULT_BRANCH": "master", "PR_NUMBER": number, "REQUESTER": "alice",
+                       "GITHUB_REPOSITORY": REPO, "PR_NUMBER": number, "REQUESTER": "alice",
                        "GITHUB_OUTPUT": str(root / "output"),
                        "GITHUB_STEP_SUMMARY": str(root / "summary")}
                 with patch.dict(os.environ, env), patch("sys.argv", ["approval.py", "validate",
@@ -414,7 +403,7 @@ class ApprovalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             env = {"GH_TOKEN": "test", "JIRA_EMAIL": "test", "JIRA_API_TOKEN": "test",
-                   "GITHUB_REPOSITORY": REPO, "DEFAULT_BRANCH": "master", "PR_NUMBER": "42", "REQUESTER": "alice",
+                   "GITHUB_REPOSITORY": REPO, "PR_NUMBER": "42", "REQUESTER": "alice",
                    "GITHUB_OUTPUT": str(root / "output"),
                    "GITHUB_STEP_SUMMARY": str(root / "summary")}
             with patch.dict(os.environ, env), patch("sys.argv", ["approval.py", "validate",
@@ -466,15 +455,16 @@ class ReviewTierTests(unittest.TestCase):
         tiered(self.github)
 
     def decision(self, tiers=frozenset({"T0", "T1"})):
-        return validate(self.github, self.jira, REPO, 42, "alice", "master", tiers)
+        return validate(self.github, self.jira, REPO, 42, "alice", tiers)
 
     def test_ticketless_tier_is_approved_without_jira(self):
+        self.github.pr["base"]["ref"] = "stack/parent"
         self.jira.error = Rejected("Jira must not be needed")
         decision = self.decision()
         self.assertTrue(decision.eligible, decision.reason)
         self.assertEqual((decision.ticket, decision.tier), ("", "T0"))
         self.jira.error = None
-        message = approve(self.github, self.jira, decision, BOT, "https://github.com/run/1", "master",
+        message = approve(self.github, self.jira, decision, BOT, "https://github.com/run/1",
                           frozenset({"T0", "T1"}))
         self.assertEqual(message, "Approved validated head")
         body = next(b for _, m, b in self.github.calls if m == "POST")["body"]
@@ -487,7 +477,7 @@ class ReviewTierTests(unittest.TestCase):
         body = f"{MARKER}\nReview tier: T0\n"
         self.github.reviews = [{"id": 7, "user": {"login": BOT}, "state": "APPROVED",
                                 "commit_id": SHA, "body": body}]
-        message = approve(self.github, self.jira, decision, BOT, "https://github.com/run/1", "master",
+        message = approve(self.github, self.jira, decision, BOT, "https://github.com/run/1",
                           frozenset({"T0", "T1"}))
         self.assertEqual(message, "Already approved for this authority and head")
 

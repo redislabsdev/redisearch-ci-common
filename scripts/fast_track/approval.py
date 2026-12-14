@@ -149,8 +149,7 @@ def jira_ticket(jira, title):
     return ticket
 
 
-def validate(github, jira, repository, pr_number, requester, default_branch,
-             allowed_tiers=frozenset()):
+def validate(github, jira, repository, pr_number, requester, allowed_tiers=frozenset()):
     """Fail closed; a trigger cannot assert ticket eligibility, a tier or a head SHA.
 
     A PR is eligible through its Jira ticket or, when `allowed_tiers` is not empty,
@@ -160,16 +159,16 @@ def validate(github, jira, repository, pr_number, requester, default_branch,
     try:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
             raise Rejected("Invalid repository")
-        if not isinstance(default_branch, str) or not default_branch:
-            raise Rejected("Missing default branch")
         if isinstance(pr_number, bool) or pr_number <= 0:
             raise Rejected("PR number must be positive")
         path = f"/repos/{repository}"
         pr = github.request(f"{path}/pulls/{pr_number}")
         if pr["state"] != "open" or pr["draft"]:
             raise Rejected("PR must be open and ready for review")
-        if pr["base"]["repo"]["full_name"] != repository or pr["base"]["ref"] != default_branch:
-            raise Rejected("Only PRs targeting this repository's default branch are eligible")
+        if pr["base"]["repo"]["full_name"] != repository:
+            raise Rejected("PR must target this repository")
+        if not isinstance(pr["base"]["ref"], str) or not pr["base"]["ref"].strip():
+            raise Rejected("Missing target branch")
         if requester.casefold() != pr["user"]["login"].casefold():
             raise Rejected("Only the PR author may request fast-track approval")
         permission = github.request(
@@ -230,7 +229,7 @@ def reconcile_submission(github, path, bot_login, head_sha, submission_marker):
     raise Rejected("Approval submission failed; matching review reconciled; request approval again")
 
 
-def approve(github, jira, decision, bot_login, run_url, default_branch, allowed_tiers=frozenset()):
+def approve(github, jira, decision, bot_login, run_url, allowed_tiers=frozenset()):
     """Revalidate authority and approve only the recorded revision."""
     if not decision.eligible:
         raise Rejected(decision.reason)
@@ -246,7 +245,7 @@ def approve(github, jira, decision, bot_login, run_url, default_branch, allowed_
                 latest = review
     # Pagination may take time; refresh external authority after it completes.
     fresh = validate(github, jira, decision.repository, decision.pr_number, decision.requester,
-                     default_branch, allowed_tiers)
+                     allowed_tiers)
     if not fresh.eligible:
         raise Rejected(fresh.reason)
     if fresh != decision:
@@ -325,7 +324,7 @@ def main():
             if not re.fullmatch(r"[1-9][0-9]*", pr_number):
                 raise Rejected("PR number must be positive decimal digits without leading zeros")
             decision = validate(github, jira, os.environ["GITHUB_REPOSITORY"],
-                                int(pr_number), os.environ["REQUESTER"], os.environ["DEFAULT_BRANCH"],
+                                int(pr_number), os.environ["REQUESTER"],
                                 allowed_tiers)
             args.decision.write_text(json.dumps(asdict(decision)), encoding="utf-8")
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
@@ -334,7 +333,7 @@ def main():
         else:
             decision = Decision(**json.loads(args.decision.read_text(encoding="utf-8")))
             message = approve(github, jira, decision, os.environ["APP_BOT_LOGIN"],
-                              os.environ["RUN_URL"], os.environ["DEFAULT_BRANCH"], allowed_tiers)
+                              os.environ["RUN_URL"], allowed_tiers)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             summary.write(f"Fast-track: {message}\n")
         print(message)

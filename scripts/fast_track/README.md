@@ -23,9 +23,10 @@ eligibility. No label or automatic PR trigger is enabled here; the review-tier r
 
 ## Eligibility
 
-The PR must be open, ready for review, and target the consuming repository's default
-branch, `master` for RediSearch or `main` for RediSearchEnterprise. The requester must
-be its author and have repository write access. Manual reruns use
+The PR must be open, ready for review, and target a branch in the consuming repository.
+Stacked PRs and backports are eligible. Only the workflow run must use the repository's
+default branch. The requester must be the PR author and have repository write access.
+Manual reruns use
 `github.triggering_actor`, so rerunning somebody else's request cannot impersonate the
 original requester.
 
@@ -95,9 +96,9 @@ passes `pr_number`, `ci-common-ref: v1`, and the three secrets below. The
 `ci-common-ref` must match the workflow ref so the policy script and orchestration come
 from the same release. Neither ref is a dispatch input.
 
-The shared workflow uses the caller's `github.repository`, default branch, requester,
-App configuration, and credentials. `DEFAULT_BRANCH` is supplied by the trusted workflow
-context, never by the requested PR. The checkout contains only this repository's policy
+The shared workflow checks the run ref against the caller's default branch from the
+GitHub event. It uses the caller's `github.repository`, requester, App configuration,
+and credentials. The checkout contains only this repository's policy
 script at the caller's configured release ref; the PR's code is never checked out or
 executed.
 
